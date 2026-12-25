@@ -97,6 +97,56 @@ public abstract class GalleryProvider {
         mImageCache.remove(index);
     }
 
+    private final java.util.Set<Integer> mForceTranslatePages =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<Integer>());
+
+    /**
+     * Manual "translate this page again": drop the cached image, decode the
+     * original page again and ask {@link #consumeForceTranslate(int)} to bypass
+     * the translated-image cache for this request.
+     */
+    public void translateAgain(int index) {
+        mForceTranslatePages.add(index);
+        removeCache(index);
+        // request() re-uses the already downloaded/decoded page when available;
+        // forceRequest() would make online galleries re-download the page again,
+        // which can hang behind the endless loading spinner.
+        request(index);
+    }
+
+    /**
+     * Drop the cached (possibly translated) bitmap for one page and ask the
+     * provider to decode it again, without forcing a network re-download.
+     */
+    public void refreshPage(int index) {
+        removeCache(index);
+        request(index);
+    }
+
+    protected final boolean consumeForceTranslate(int index) {
+        return mForceTranslatePages.remove(index);
+    }
+
+    /**
+     * Stable key identifying a page for the translation cache (without image size).
+     * Subclasses that support translation override this.
+     */
+    public String getTranslationKey(int index) {
+        return null;
+    }
+
+    /**
+     * Stable identifier / user visible label of the current gallery, used for
+     * grouping translation cache entries in the cache manager.
+     */
+    public String getTranslationGalleryKey() {
+        return null;
+    }
+
+    public String getTranslationGalleryLabel() {
+        return null;
+    }
+
     protected abstract void onRequest(int index);
 
     protected abstract void onForceRequest(int index);

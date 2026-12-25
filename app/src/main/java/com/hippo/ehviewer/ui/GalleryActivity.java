@@ -182,6 +182,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     private boolean autoTransferring = false;
 
     private final ConcurrentPool<NotifyTask> mNotifyTaskPool = new ConcurrentPool<>(3);
+    private android.app.AlertDialog mTranslateProgressDialog;
+    private android.os.Handler mTranslateProgressHandler;
+    private Runnable mTranslateProgressRunnable;
 
     private ScheduledExecutorService transferService = Executors.newSingleThreadScheduledExecutor();
     private final Handler transHandle = new Handler(Looper.getMainLooper());
@@ -1158,6 +1161,315 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         });
     }
 
+    private void translateCurrentPage() {
+        if (mGalleryProvider == null) {
+            return;
+        }
+        final int index = mCurrentIndex;
+        if (index < 0) {
+            android.widget.Toast.makeText(this, "当前页还没加载出来", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.hippo.ehviewer.translation.TranslationConfig cfg =
+                com.hippo.ehviewer.translation.TranslationConfig.load(this);
+        if (cfg.baseUrl == null || cfg.baseUrl.isEmpty()) {
+            android.widget.Toast.makeText(this, "请先在“漫画翻译设置”里填写 API 地址", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        String key = mGalleryProvider.getTranslationKey(index);
+        if (key == null) {
+            android.widget.Toast.makeText(this, "拿不到当前页的标识", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Delete this page's cached translated image, then force-reload the original
+        // page; TranslationManager will translate it again (even if auto is off).
+        com.hippo.ehviewer.translation.TranslationManager.deletePageCache(this, key, cfg);
+        mGalleryProvider.translateAgain(index);
+        android.widget.Toast.makeText(this, "正在重新翻译当前页…", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void confirmTranslateAll() {
+        if (mGalleryProvider == null) {
+            return;
+        }
+        final int count = mGalleryProvider.size();
+        if (count <= 0) {
+            android.widget.Toast.makeText(this, "页数还没加载出来", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.hippo.ehviewer.translation.TranslationConfig cfg =
+                com.hippo.ehviewer.translation.TranslationConfig.load(this);
+        if (cfg.baseUrl == null || cfg.baseUrl.isEmpty()) {
+            android.widget.Toast.makeText(this, "请先在“漫画翻译设置”里填写 API 地址", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("预翻译整本")
+                .setMessage("将后台加载并翻译全部 " + count + " 页；已缓存的页不会重复调用 API，未缓存的页会消耗 API 额度。继续？")
+                .setPositiveButton("开始", (dialog, which) -> startPretranslatePages())
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private int countTranslatedPages(com.hippo.ehviewer.translation.TranslationConfig cfg) {
+        if (mGalleryProvider == null) {
+            return 0;
+        }
+        int size = mGalleryProvider.size();
+        if (size <= 0) {
+            return 0;
+        }
+        int done = 0;
+        for (int i = 0; i < size; i++) {
+            String key = mGalleryProvider.getTranslationKey(i);
+            if (key != null && com.hippo.ehviewer.translation.TranslationManager.hasPageCache(this, key, cfg)) {
+                done++;
+            }
+        }
+        return done;
+    }
+
+    private String progressMessage() {
+        if (mGalleryProvider == null) {
+            return "画廊还没加载好";
+        }
+        com.hippo.ehviewer.translation.TranslationConfig cfg =
+                com.hippo.ehviewer.translation.TranslationConfig.load(this);
+        int total = Math.max(0, mGalleryProvider.size());
+        int done = countTranslatedPages(cfg);
+        String state;
+        if (total == 0) {
+            state = "页数还在加载中…";
+        } else if (done >= total) {
+            state = "全部 " + total + " 页的译图都已缓存，可以直接阅读。";
+        } else {
+            state = "已缓存译图：" + done + " / " + total + " 页\n未缓存的页会在后台翻译；也可关闭此窗口，翻译继续。";
+        }
+        String error = com.hippo.ehviewer.translation.TranslationManager.getLastError();
+        if (error != null && !error.isEmpty()) {
+            state += "\n最近错误：" + error;
+        }
+        return state;
+    }
+
+    private void showTranslateProgressDialog() {
+        if (mGalleryProvider == null) {
+            return;
+        }
+        if (mTranslateProgressDialog != null && mTranslateProgressDialog.isShowing()) {
+            mTranslateProgressDialog.setMessage(progressMessage());
+            return;
+        }
+        com.hippo.ehviewer.translation.TranslationConfig cfg =
+                com.hippo.ehviewer.translation.TranslationConfig.load(this);
+        if (cfg.baseUrl == null || cfg.baseUrl.isEmpty()) {
+            android.widget.Toast.makeText(this, "请先在“漫画翻译设置”里填写 API 地址", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (mTranslateProgressHandler == null) {
+            mTranslateProgressHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("翻译进度")
+                .setMessage(progressMessage())
+                .setPositiveButton("关闭", null)
+                .setNeutralButton("预翻译未缓存页", (d, w) -> startPretranslatePages())
+                .create();
+        mTranslateProgressDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (mTranslateProgressHandler != null && mTranslateProgressRunnable != null) {
+                mTranslateProgressHandler.removeCallbacks(mTranslateProgressRunnable);
+            }
+            mTranslateProgressDialog = null;
+        });
+        dialog.show();
+        mTranslateProgressRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (mTranslateProgressDialog == null) {
+                    return;
+                }
+                mTranslateProgressDialog.setMessage(progressMessage());
+                mTranslateProgressHandler.postDelayed(this, 1000);
+            }
+        };
+        mTranslateProgressHandler.post(mTranslateProgressRunnable);
+    }
+
+    private static final class CacheGroup {
+        String key;
+        String label;
+        int pages;
+        long bytes;
+        final java.util.List<File> files = new java.util.ArrayList<>();
+        final java.util.Set<String> bases = new java.util.HashSet<>();
+    }
+
+    private static String cacheFileBase(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private java.util.List<CacheGroup> scanTranslationCache() {
+        File dir = com.hippo.ehviewer.translation.TranslationConfig.cacheDir(this);
+        File[] files = dir.listFiles();
+        java.util.List<CacheGroup> result = new java.util.ArrayList<>();
+        if (files == null) {
+            return result;
+        }
+        // First pass: read metadata sidecars written next to each cache entry.
+        java.util.Map<String, String[]> metas = new java.util.HashMap<>();
+        for (File f : files) {
+            String name = f.getName();
+            if (!name.endsWith(".meta")) {
+                continue;
+            }
+            String base = cacheFileBase(name);
+            try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
+                String key = br.readLine();
+                String label = br.readLine();
+                if (key != null && !key.trim().isEmpty()) {
+                    metas.put(base, new String[]{key.trim(),
+                            label == null || label.trim().isEmpty() ? key.trim() : label.trim()});
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        java.util.Map<String, CacheGroup> byKey = new java.util.LinkedHashMap<>();
+        for (File f : files) {
+            String name = f.getName();
+            String base = cacheFileBase(name);
+            String[] meta = metas.get(base);
+            String key = meta != null ? meta[0] : "__legacy__";
+            String label = meta != null ? meta[1] : "未归类缓存（旧版本）";
+            CacheGroup group = byKey.get(key);
+            if (group == null) {
+                group = new CacheGroup();
+                group.key = key;
+                group.label = label;
+                byKey.put(key, group);
+            }
+            group.files.add(f);
+            group.bases.add(base);
+            group.bytes += f.length();
+            if (name.endsWith(".jpg") || name.endsWith(".skip")) {
+                if (group.bases.contains(base)) {
+                    // Count one page per base name below after scanning.
+                }
+            }
+        }
+        // Count pages: each distinct base with a .jpg or .skip is one cached page.
+        java.util.Map<String, java.util.Set<String>> pageBases = new java.util.HashMap<>();
+        for (CacheGroup g : byKey.values()) {
+            java.util.Set<String> bases = new java.util.HashSet<>();
+            for (File f : g.files) {
+                String nm = f.getName();
+                if (nm.endsWith(".jpg") || nm.endsWith(".skip")) {
+                    bases.add(cacheFileBase(nm));
+                }
+            }
+            g.pages = bases.size();
+            result.add(g);
+        }
+        java.util.Collections.sort(result, (a, b) -> Long.compare(b.bytes, a.bytes));
+        return result;
+    }
+
+    private String formatCacheSize(long bytes) {
+        if (bytes >= 1024L * 1024L) {
+            return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L) {
+            return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
+        }
+        return bytes + " B";
+    }
+
+    private void confirmDeleteCacheGroup(final CacheGroup group) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("删除该画廊的译图缓存")
+                .setMessage(group.label + "\n" + group.pages + " 页 · " + formatCacheSize(group.bytes)
+                        + "\n删除后这些页再次打开会重新识别并调用翻译 API。")
+                .setPositiveButton("删除", (dialog, which) -> {
+                    int deleted = 0;
+                    for (File f : group.files) {
+                        if (f.delete()) {
+                            deleted++;
+                        }
+                    }
+                    android.widget.Toast.makeText(this, "已删除 " + group.label + " 的缓存（" + deleted + " 个文件）",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showCacheManagerDialog() {
+        final java.util.List<CacheGroup> groups = scanTranslationCache();
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle("译图缓存管理");
+        if (groups.isEmpty()) {
+            builder.setMessage("当前没有译图缓存。")
+                    .setPositiveButton("关闭", null);
+        } else {
+            CharSequence[] items = new CharSequence[groups.size()];
+            for (int i = 0; i < groups.size(); i++) {
+                CacheGroup g = groups.get(i);
+                items[i] = g.label + "  ·  " + g.pages + " 页 / " + formatCacheSize(g.bytes);
+            }
+            builder.setItems(items, (dialog, which) -> confirmDeleteCacheGroup(groups.get(which)))
+                    .setPositiveButton("清空全部缓存", (dialog, which) -> {
+                        com.hippo.ehviewer.translation.TranslationConfig.clearCache(this);
+                        android.widget.Toast.makeText(this, "已清空全部译图缓存", android.widget.Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("关闭", null);
+        }
+        builder.show();
+    }
+
+    private void startPretranslatePages() {
+        if (mGalleryProvider == null) {
+            return;
+        }
+        final com.hippo.ehviewer.translation.TranslationConfig cfg =
+                com.hippo.ehviewer.translation.TranslationConfig.load(this);
+        if (cfg.baseUrl == null || cfg.baseUrl.isEmpty()) {
+            android.widget.Toast.makeText(this, "请先在“漫画翻译设置”里填写 API 地址", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        int size = mGalleryProvider.size();
+        if (size <= 0) {
+            android.widget.Toast.makeText(this, "页数还没加载出来", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!cfg.autoTranslate) {
+            // Batch pre-translation relies on the automatic path in TranslationManager.
+            cfg.autoTranslate = true;
+            com.hippo.ehviewer.translation.TranslationConfig.save(this, cfg);
+        }
+        int started = 0;
+        for (int i = 0; i < size; i++) {
+            String key = mGalleryProvider.getTranslationKey(i);
+            if (key == null) {
+                continue;
+            }
+            if (com.hippo.ehviewer.translation.TranslationManager.hasPageCache(this, key, cfg)) {
+                continue;
+            }
+            mGalleryProvider.request(i);
+            started++;
+        }
+        android.widget.Toast.makeText(this, "已开始后台预翻译 " + started + " 页（已缓存的页跳过）",
+                android.widget.Toast.LENGTH_SHORT).show();
+        // The caller's confirmation/progress dialog will be dismissed by Android
+        // right after this click; reopen the live progress window shortly after.
+        if (mTranslateProgressHandler == null) {
+            mTranslateProgressHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        mTranslateProgressHandler.postDelayed(() -> showTranslateProgressDialog(), 250);
+    }
+
     private class GalleryMenuHelper implements DialogInterface.OnClickListener {
 
         private final View mView;
@@ -1180,6 +1492,59 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         @SuppressLint("InflateParams")
         public GalleryMenuHelper(Context context) {
             mView = LayoutInflater.from(context).inflate(R.layout.dialog_gallery_menu, null);
+            View translationSettings = mView.findViewById(R.id.translation_settings);
+            if (translationSettings != null) {
+                translationSettings.setOnClickListener(v ->
+                        com.hippo.ehviewer.translation.TranslationSettingsDialog.show(context));
+            }
+            View translateCurrent = mView.findViewById(R.id.translate_current);
+            if (translateCurrent != null) {
+                translateCurrent.setOnClickListener(v -> translateCurrentPage());
+            }
+            android.widget.CheckBox showOriginalToggle = mView.findViewById(R.id.show_original_toggle);
+            if (showOriginalToggle != null) {
+                final com.hippo.ehviewer.translation.TranslationConfig scfg =
+                        com.hippo.ehviewer.translation.TranslationConfig.load(context);
+                showOriginalToggle.setChecked(scfg.showOriginal);
+                showOriginalToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                    com.hippo.ehviewer.translation.TranslationConfig c =
+                            com.hippo.ehviewer.translation.TranslationConfig.load(context);
+                    c.showOriginal = isChecked;
+                    com.hippo.ehviewer.translation.TranslationConfig.save(context, c);
+                    if (mGalleryProvider != null && mCurrentIndex >= 0) {
+                        // Re-decode this page from the already fetched content; do NOT
+                        // forceRequest (that re-downloads online pages and can hang).
+                        mGalleryProvider.refreshPage(mCurrentIndex);
+                    }
+                    android.widget.Toast.makeText(context,
+                            isChecked ? "已切换：显示原文（已有译图仍保留在缓存）" : "已切换：显示译文",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
+            }
+            android.widget.CheckBox autoTranslateToggle = mView.findViewById(R.id.auto_translate_toggle);
+            if (autoTranslateToggle != null) {
+                final com.hippo.ehviewer.translation.TranslationConfig tcfg =
+                        com.hippo.ehviewer.translation.TranslationConfig.load(context);
+                autoTranslateToggle.setChecked(tcfg.autoTranslate);
+                autoTranslateToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                    com.hippo.ehviewer.translation.TranslationConfig c =
+                            com.hippo.ehviewer.translation.TranslationConfig.load(context);
+                    c.autoTranslate = isChecked;
+                    com.hippo.ehviewer.translation.TranslationConfig.save(context, c);
+                });
+            }
+            View translationProgress = mView.findViewById(R.id.translation_progress);
+            if (translationProgress != null) {
+                translationProgress.setOnClickListener(v -> showTranslateProgressDialog());
+            }
+            View cacheManager = mView.findViewById(R.id.cache_manager);
+            if (cacheManager != null) {
+                cacheManager.setOnClickListener(v -> showCacheManagerDialog());
+            }
+            View translateAll = mView.findViewById(R.id.translate_all);
+            if (translateAll != null) {
+                translateAll.setOnClickListener(v -> confirmTranslateAll());
+            }
             mScreenRotation = mView.findViewById(R.id.screen_rotation);
             mReadingDirection = mView.findViewById(R.id.reading_direction);
             mScaleMode = mView.findViewById(R.id.page_scaling);

@@ -109,6 +109,26 @@ public class DirGalleryProvider extends GalleryProvider2 implements Runnable {
     }
 
     @Override
+    public String getTranslationKey(int index) {
+        UniFile[] files = mFileList.get();
+        if (files == null || index < 0 || index >= files.length) {
+            return null;
+        }
+        return "dir|" + files[index].getName() + "|" + index;
+    }
+
+    @Override
+    public String getTranslationGalleryKey() {
+        return "dir|" + mDir.getUri();
+    }
+
+    @Override
+    public String getTranslationGalleryLabel() {
+        String name = mDir.getName();
+        return (name == null || name.trim().isEmpty()) ? String.valueOf(mDir.getUri()) : name;
+    }
+
+    @Override
     public String getError() {
         return mError;
     }
@@ -229,7 +249,12 @@ public class DirGalleryProvider extends GalleryProvider2 implements Runnable {
 //                Image1 image1 = Image1.decode((FileInputStream) is, false);
                 mDecodingIndex.lazySet(GalleryPageView.INVALID_INDEX);
                 if (image != null) {
-                    notifyPageSucceed(index, image);
+                    final int pageIndex = index;
+                    String pageKey = getTranslationKey(pageIndex);
+                    boolean force = consumeForceTranslate(pageIndex);
+                    com.hippo.ehviewer.translation.TranslationManager.handle(pageKey,
+                            getTranslationGalleryKey(), getTranslationGalleryLabel(), image,
+                            translated -> notifyPageSucceed(pageIndex, translated), force);
                 } else {
                     notifyPageFailed(index, GetText.getString(R.string.error_decoding_failed));
                 }

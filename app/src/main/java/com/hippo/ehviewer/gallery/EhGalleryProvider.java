@@ -186,8 +186,28 @@ public class EhGalleryProvider extends GalleryProvider2 implements SpiderQueen.O
     }
 
     @Override
-    public void onGetImageSuccess(int index, Image image) {
-        notifyPageSucceed(index, image);
+    public void onGetImageSuccess(final int index, Image image) {
+        String pageKey = getTranslationKey(index);
+        boolean force = consumeForceTranslate(index);
+        com.hippo.ehviewer.translation.TranslationManager.handle(pageKey,
+                getTranslationGalleryKey(), getTranslationGalleryLabel(), image,
+                translated -> notifyPageSucceed(index, translated), force);
+    }
+
+    @Override
+    public String getTranslationKey(int index) {
+        return "eh|" + mGalleryInfo.gid + "|" + index;
+    }
+
+    @Override
+    public String getTranslationGalleryKey() {
+        return "eh|" + mGalleryInfo.gid;
+    }
+
+    @Override
+    public String getTranslationGalleryLabel() {
+        String title = mGalleryInfo.title;
+        return (title == null || title.trim().isEmpty()) ? ("E-Hentai #" + mGalleryInfo.gid) : title.trim();
     }
 
     @Override

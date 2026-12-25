@@ -129,6 +129,22 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
   }
 
   @Override
+  public String getTranslationKey(int index) {
+    return "archive|" + file.getUri() + "|" + index;
+  }
+
+  @Override
+  public String getTranslationGalleryKey() {
+    return "archive|" + file.getUri();
+  }
+
+  @Override
+  public String getTranslationGalleryLabel() {
+    String name = file.getName();
+    return (name == null || name.trim().isEmpty()) ? String.valueOf(file.getUri()) : name;
+  }
+
+  @Override
   public String getError() {
     return error;
   }
@@ -277,7 +293,12 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
           Image image = Image.decode(BitmapDrawable.createFromStream(stream,null), false);
 //            Image imag = Image1.decode(stream, true);
           if (image != null) {
-            notifyPageSucceed(index, image);
+            final int pageIndex = index;
+            String pageKey = getTranslationKey(pageIndex);
+            boolean force = consumeForceTranslate(pageIndex);
+            com.hippo.ehviewer.translation.TranslationManager.handle(pageKey,
+                    getTranslationGalleryKey(), getTranslationGalleryLabel(), image,
+                    translated -> notifyPageSucceed(pageIndex, translated), force);
           } else {
             notifyPageFailed(index, GetText.getString(R.string.error_decoding_failed));
           }

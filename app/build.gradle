@@ -178,6 +178,14 @@ dependencies {
 
     //事件通知
     implementation 'org.greenrobot:eventbus:3.3.1'
+
+    // Manga translation: on-device OCR (ML Kit) for Japanese / Chinese / Korean / Latin
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
+    // On-device manga-ocr (ONNX Runtime) for vertical Japanese bubbles
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.0'
     //loading组件
     implementation 'com.github.ybq:Android-SpinKit:1.4.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
